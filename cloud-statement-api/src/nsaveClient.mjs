@@ -29,7 +29,8 @@ function upstreamOperation(path){
 }
 function safeUpstreamCode(payload){
   const candidates=[payload?.code,payload?.error_code,payload?.errorCode,
-    payload?.error?.code,payload?.details?.code];
+    payload?.error?.code,payload?.details?.code,
+    typeof payload?.error==='string'?payload.error:null];
   for(const value of candidates){
     if(typeof value==='string'&&/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value.trim()))
       return value.trim().toUpperCase();
