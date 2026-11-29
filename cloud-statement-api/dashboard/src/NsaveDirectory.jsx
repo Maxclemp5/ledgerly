@@ -1,4 +1,4 @@
-import {nsaveCustomer,nsaveAddressText,nsaveUnpack} from './nsaveProfile.mjs';
+import {nsaveCustomer,nsaveAddressText,nsaveUnpack,nsaveAccountReference} from './nsaveProfile.mjs';
 import React,{useState} from 'react';
 import {Search,RefreshCw,ChevronRight,ArrowLeft,FileText,ShieldCheck,Eye,EyeOff} from 'lucide-react';
 
@@ -38,7 +38,7 @@ function Profile({profile,onBack,api}){
   setChecking(true);
   try{
    const pulled=await api('/v1/manager/nsave/statement-readiness',{method:'POST',body:{
-    customerId:id,accountId:selected,from,to
+    customerId:id,accountReference:selected,from,to
    }});
    const raw=pulled?.statement||{};
    const records=Array.isArray(raw?.data)?raw.data:[];
@@ -79,13 +79,13 @@ function Profile({profile,onBack,api}){
   {!accounts.length?<p>Linked bank-account details are not included in the nSave profile response. The customer record loaded, but no account list was supplied by this endpoint. Statement generation requires the nSave account reference.</p>:
    <div className="old-overflow"><table><thead><tr><th>Select</th><th>Account</th><th>Bank</th><th>Currency</th><th>Status</th></tr></thead>
     <tbody>{accounts.map((a,i)=>{
-     const aid=String(a.account_reference||a.accountReference||a.nsave_account_reference||a.id||a.account_id||a.accountId||'');
+     const aid=nsaveAccountReference(a);
      return <tr key={aid||i}>
       <td><input type="radio" name="nsave-account" aria-label={'Select account '+mask(a.account_number||a.accountNumber||a.iban||aid)}
        checked={selected===aid&&!!aid} disabled={!aid} onChange={()=>{setSelected(aid);setError('');setResult('')}}/></td>
       <td>{revealAccounts&& (a.account_number||a.accountNumber||a.iban)
        ? value(a.account_number||a.accountNumber||a.iban)
-       : mask(a.account_number||a.accountNumber||a.masked_number||a.iban||aid)}<small>{value(a.account_reference||a.accountReference||a.id||a.account_id)}</small></td>
+       : mask(a.account_number||a.accountNumber||a.masked_number||a.iban||aid)}<small>{value(aid||'Canonical account reference unavailable')}</small></td>
       <td>{value(a.bank_name||a.bankName||a.bank?.name)}</td><td>{value(a.currency||a.currency_code)}</td><td>{value(a.status)}</td>
      </tr>;
     })}</tbody></table></div>}
@@ -102,12 +102,12 @@ function Profile({profile,onBack,api}){
    </form>
    {error&&<div className="old-alert error" role="alert">{error}</div>}
    {diagnostics&&<div className="old-card" role="status">
-     <h3>nSave identity comparison — privacy-safe</h3>
-     <p>The selected account is linked to the customer, but one of the nSave owner references is inconsistent. No identifiers, names, account numbers or balances are shown here. The statement is not issued.</p>
+     <h3>nSave request diagnostics — privacy-safe</h3>
+     <p>Only request metadata is shown here. Customer details, account numbers, balances and credentials are not exposed.</p>
      <div className="nsave-fields">
-       {Object.entries(diagnostics).map(([key,val])=><Field key={key} label={key.replace(/([A-Z])/g,' $1')}>{val===null?'Not supplied':val?'Yes':'No'}</Field>)}
+       {Object.entries(diagnostics).map(([key,val])=><Field key={key} label={key.replace(/([A-Z])/g,' $1')}>{val===null?'Not supplied':typeof val==='boolean'?(val?'Yes':'No'):String(val)}</Field>)}
      </div>
-     <p>Ask nSave Management to reconcile the customer-to-statement reference mapping at the source. Reattempt only after the upstream records agree.</p>
+     <p>Correct the indicated source reference or ask nSave Management to investigate the upstream rejection. No statement PDF has been issued.</p>
    </div>}
    {result&&<div className="old-card" role="status">
     <h3>nSave period summary · {result.from} to {result.to}</h3>

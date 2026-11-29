@@ -93,3 +93,35 @@ test('statement endpoint rejects unsafe references and invalid periods',()=>{
  assert.throws(()=>api.getStatement('../customers',{start:'2026-11-01',end:'2026-11-23'}),/account reference/);
  assert.throws(()=>api.getStatement('nsave_acct_test',{start:'2026-11-23',end:'2026-11-01'}),/reporting period/);
 });
+
+test('statement HTTP 400 exposes only a safe upstream code and operation',async()=>{
+ const api=createNsaveClient({env,request:async()=>new Response(JSON.stringify({
+  code:'INVALID_ACCOUNT_REFERENCE',
+  message:'Rejected private customer data'
+ }),{status:400,headers:{'content-type':'application/json'}})});
+ await assert.rejects(()=>api.getStatement('nsave_acct_test',{
+  start:'2026-11-01',end:'2026-11-23'
+ }),error=>{
+  assert.equal(error.code,'NSAVE_API_ERROR');
+  assert.equal(error.operation,'statement');
+  assert.equal(error.upstreamStatus,400);
+  assert.equal(error.upstreamCode,'INVALID_ACCOUNT_REFERENCE');
+  assert.doesNotMatch(error.message,/private customer data/);
+  assert.doesNotMatch(JSON.stringify(error),/private customer data/);
+  return true;
+ });
+});
+test('statement HTTP 400 without a machine code remains safely diagnosable',async()=>{
+ const api=createNsaveClient({env,request:async()=>new Response(
+  JSON.stringify({message:'Sensitive upstream detail must not be exposed'}),{status:400}
+ )});
+ await assert.rejects(()=>api.getStatement('nsave_acct_test',{
+  start:'2026-11-01',end:'2026-11-23'
+ }),error=>{
+  assert.equal(error.operation,'statement');
+  assert.equal(error.upstreamStatus,400);
+  assert.equal(error.upstreamCode,undefined);
+  assert.doesNotMatch(error.message,/Sensitive upstream detail/);
+  return true;
+ });
+});

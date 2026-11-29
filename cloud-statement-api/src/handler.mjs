@@ -48,12 +48,14 @@ export function verifyNsaveCustomerAccountBinding(profilePayload,{customerId,acc
     }
   }
   collect(profilePayload);
+  const selectedCustomerReference=canonicalNsaveCustomerReference(customerId);
   const customerIds=new Set(objects.flatMap(x=>[x.id,x.customer_id,x.customerId]
-    .filter(v=>typeof v==='string'&&/^cus_[A-Za-z0-9_-]+$/.test(v))));
-  if(customerIds.size>0&&(customerIds.size!==1||!customerIds.has(customerId)))
+    .filter(v=>typeof v==='string').map(canonicalNsaveCustomerReference).filter(Boolean)));
+  if(customerIds.size>0&&(customerIds.size!==1||!customerIds.has(selectedCustomerReference)))
     throw new Error('nSave customer detail identity differs from the selected customer');
-  const entries=objects.filter(x=>typeof (x.account_reference??x.accountReference)==='string');
-  const matched=entries.filter(x=>(x.account_reference??x.accountReference)===accountReference);
+  const profileAccountReference=x=>x.account_reference??x.accountReference??x.nsave_account_reference;
+  const entries=objects.filter(x=>typeof profileAccountReference(x)==='string');
+  const matched=entries.filter(x=>profileAccountReference(x)===accountReference);
   if(matched.length!==1)
     throw new Error('Selected account reference is not uniquely linked to the authenticated nSave customer profile');
   if(accountReference!==statementAccountReference)
@@ -235,7 +237,7 @@ async function principal(req,verify) {
     return p;
   }catch {throw new HttpError(401,'AUTH_REQUIRED','Session invalid or revoked')}
 }
-export function createHandler({verify,store,allowedOrigin='',logger=console,enableCustomerModule=false,nsave=null}) {
+export function createHandler({verify,store,allowedOrigin='',logger=console,enableCustomerModule=false,nsave=null,pdfReadiness=null}) {
   if(typeof verify!=='function'||!store)throw new TypeError('Verification and storage required');
   return async (req,res)=>{
     const origin=allowedOrigin&&req.headers.origin===allowedOrigin?allowedOrigin:'';
@@ -319,6 +321,16 @@ export function createHandler({verify,store,allowedOrigin='',logger=console,enab
       if(managerPath&&!await store.isManager(user.uid)){
         throw new HttpError(403,'FORBIDDEN','Organization manager access required');
       }
+      // Authenticated organization managers can pre-warm the renderer without
+      // requesting or transmitting any customer data. The response never
+      // exposes internal network addresses, tokens, or infrastructure details.
+      if(req.method==='GET'&&url.pathname==='/v1/manager/pdf-readiness'){
+        const organizations=await store.listManagerOrganizations(user.uid);
+        if(!organizations.length)
+          throw new HttpError(403,'NO_ORGANIZATION_ACCESS','No active manager organization grant');
+        const readiness=pdfReadiness?.begin()||{status:'unavailable',ready:false,attempt:0,lastCheckedAt:null};
+        return send(res,readiness.ready?200:202,{data:readiness},origin);
+      }
       // nSave live customer data is available only to authenticated organization managers.
       if(url.pathname.startsWith('/v1/manager/nsave/')) {
         if(!nsave||!nsave.configured())
@@ -398,18 +410,30 @@ export function createHandler({verify,store,allowedOrigin='',logger=console,enab
         }
         if(req.method==='POST'&&url.pathname==='/v1/manager/nsave/statement-readiness'){
           const data=await readJson(req);
-          const customerId=input(data,'customerId',160),accountId=input(data,'accountId',160);
+          const customerId=input(data,'customerId',160);
+          const accountReference=input(data,'accountReference',160);
           const {from,to}=validPeriod(data);
-          if(!/^[A-Za-z0-9_-]+$/.test(customerId)||!/^[A-Za-z0-9_-]+$/.test(accountId))
-            throw new HttpError(400,'BAD_INPUT','Invalid nSave customer or account reference');
-          // nSave Management approved the existing statements endpoint as the source
-          // of record for statement-period data. accountId here is the nSave account reference.
+          if(!/^(?:cus_|nsave_cus_)[A-Za-z0-9_-]+$/.test(customerId)||
+             !/^nsave_[A-Za-z0-9_-]+$/.test(accountReference))
+            throw new HttpError(400,'BAD_INPUT','Invalid nSave customer or canonical account reference');
           const organizations=await store.listManagerOrganizations(user.uid);
           if(!organizations.length)
             throw new HttpError(403,'NO_ORGANIZATION_ACCESS','No active manager organization grant');
-          const statement=await nsave.getStatement(accountId,{start:from,end:to});
+          // Re-fetch the profile server-side and prove the selected canonical
+          // account_reference belongs to this customer before calling Statements API.
+          const customerProfile=await nsave.getCustomer(customerId);
+          let binding;
+          try{
+            binding=verifyNsaveCustomerAccountBinding(customerProfile,{
+              customerId,accountReference,statementAccountReference:accountReference
+            });
+          }catch{
+            throw new HttpError(409,'NSAVE_ACCOUNT_REFERENCE_MISMATCH',
+              'The selected account reference is not uniquely linked to this nSave customer. Refresh the profile and select the account reference supplied by nSave.');
+          }
+          const statement=await nsave.getStatement(binding.accountReference,{start:from,end:to});
           return send(res,200,{data:{source:'NSAVE_STATEMENTS_API',
-            customerId,accountReference:accountId,issuerOrgId:organizations[0].issuerOrgId,
+            customerId,accountReference:binding.accountReference,issuerOrgId:organizations[0].issuerOrgId,
             from,to,statement,statementSchema:safeShape(statement),
             officialStatementReady:false,
             note:'Statement data retrieved. Use the validated generation action to issue a PDF.'}},origin);
@@ -505,8 +529,25 @@ export function createHandler({verify,store,allowedOrigin='',logger=console,enab
           'nSave authentication failed (401). Check that both API credentials are active and valid.'}},origin);
       if(error?.code==='UPSTREAM_RATE_LIMIT')
         return send(res,429,{error:{code:error.code,message:'nSave rate limit reached. Try again later.'}},origin);
-      if(error?.code==='NSAVE_API_ERROR')
-        return send(res,502,{error:{code:error.code,message:'nSave customer API returned an error ('+(error.upstreamStatus||'unknown')+'). Contact the nSave administrator.'}},origin);
+      if(error?.code==='NSAVE_API_ERROR'){
+        const allowedOperations=new Set(['statement','customer_profile','customer_search','customer_list']);
+        const operation=allowedOperations.has(error.operation)?error.operation:'customer';
+        const upstreamStatus=Number.isInteger(error.upstreamStatus)?error.upstreamStatus:null;
+        const upstreamCode=typeof error.upstreamCode==='string'&&/^[A-Z][A-Z0-9_.-]{0,63}$/.test(error.upstreamCode)
+          ?error.upstreamCode:null;
+        const diagnostics={operation,...(upstreamStatus!==null?{upstreamStatus}:{}),
+          ...(upstreamCode?{upstreamCode}:{})};
+        logger.warn?.('nSave upstream request failed',diagnostics);
+        if(operation==='statement'){
+          const suffix=upstreamCode?'; code '+upstreamCode:'';
+          return send(res,502,{error:{code:'NSAVE_STATEMENT_API_ERROR',
+            message:'nSave rejected the statement request (HTTP '+(upstreamStatus??'unknown')+suffix+'). Verify the canonical account reference and reporting period.',
+            diagnostics}},origin);
+        }
+        return send(res,502,{error:{code:'NSAVE_API_ERROR',
+          message:'nSave '+operation.replaceAll('_',' ')+' API returned an error ('+(upstreamStatus??'unknown')+'). Contact the nSave administrator.',
+          diagnostics}},origin);
+      }
       if(error?.code==='42501'){
         logger.error('Statement audit database access denied (42501)');
         return send(res,503,{error:{code:'AUDIT_STORAGE_PERMISSION_DENIED',
