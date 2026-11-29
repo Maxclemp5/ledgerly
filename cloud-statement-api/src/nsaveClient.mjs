@@ -20,6 +20,22 @@ function safePath(path){
   if(path!=='customers'&&path!=='customers/search'&&!/^customers\/[A-Za-z0-9_%.-]+$/.test(path)&&!/^statements\/[A-Za-z0-9_-]+$/.test(path))throw new Error('Unsupported nSave API route');
   return API_BASE+'/'+path;
 }
+function upstreamOperation(path){
+  if(path==='customers')return 'customer_list';
+  if(path==='customers/search')return 'customer_search';
+  if(path.startsWith('customers/'))return 'customer_profile';
+  if(path.startsWith('statements/'))return 'statement';
+  return 'unknown';
+}
+function safeUpstreamCode(payload){
+  const candidates=[payload?.code,payload?.error_code,payload?.errorCode,
+    payload?.error?.code,payload?.details?.code];
+  for(const value of candidates){
+    if(typeof value==='string'&&/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value.trim()))
+      return value.trim().toUpperCase();
+  }
+  return null;
+}
 export function createNsaveClient({env=process.env,request=fetch,now=Date.now}={}){
   return {
     configured(){return Boolean(env.NSAVE_SITE_SERVICE_TOKEN&&env.NSAVE_MANAGER_API_KEY)},
@@ -38,6 +54,7 @@ export function createNsaveClient({env=process.env,request=fetch,now=Date.now}={
         method,headers, ...(body===undefined?{}:{body:JSON.stringify(body)}),
         signal:AbortSignal.timeout(12_000),cache:'no-store',redirect:'error'
       });
+      const operation=upstreamOperation(path);
       if(response.status===401||response.status===403){
         // Only classify the exact, documented service-token response.
         // Never expose raw upstream payloads, credentials, or customer data.
@@ -45,13 +62,23 @@ export function createNsaveClient({env=process.env,request=fetch,now=Date.now}={
         const serviceTokenRejected=payload?.error==='Service authorization required.';
         throw Object.assign(new Error('nSave rejected the configured API credentials'),{
           code:serviceTokenRejected?'NSAVE_SERVICE_TOKEN_REJECTED':'NSAVE_AUTH_FAILED',
-          status:502,upstreamStatus:response.status
+          status:502,upstreamStatus:response.status,operation
         });
       }
       if(response.status===429)
-        throw Object.assign(new Error('nSave API rate limit reached'),{code:'UPSTREAM_RATE_LIMIT',status:429});
-      if(!response.ok)
-        throw Object.assign(new Error('nSave customer API request failed'),{code:'NSAVE_API_ERROR',status:502,upstreamStatus:response.status});
+        throw Object.assign(new Error('nSave API rate limit reached'),{
+          code:'UPSTREAM_RATE_LIMIT',status:429,upstreamStatus:429,operation
+        });
+      if(!response.ok){
+        // Read only a machine-readable error code. Do not retain or expose the
+        // upstream body because it may contain customer or account information.
+        const payload=await response.json().catch(()=>null);
+        const upstreamCode=safeUpstreamCode(payload);
+        throw Object.assign(new Error('nSave '+operation+' request failed'),{
+          code:'NSAVE_API_ERROR',status:502,upstreamStatus:response.status,operation,
+          ...(upstreamCode?{upstreamCode}:{})
+        });
+      }
       return response.json();
     },
     listCustomers({limit=50,offset=0}={}){
