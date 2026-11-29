@@ -124,3 +124,31 @@ test('returns routing number tied to the selected verified account',()=>{
  });
  assert.equal(binding.routingNumber,'021214891');
 });
+
+test('canonicalizes customer IDs across nSave namespaces when checking ownership',()=>{
+ const profile={data:{customer:{id:'nsave_cus_test',accounts:[
+  {account_reference:'nsave_acct_test'}
+ ]}}};
+ assert.equal(verifyNsaveCustomerAccountBinding(profile,{
+  customerId:'cus_test',accountReference:'nsave_acct_test',
+  statementAccountReference:'nsave_acct_test'
+ }).accountReference,'nsave_acct_test');
+});
+test('accepts the explicit nsave_account_reference field as a canonical reference',()=>{
+ const profile={data:{customer:{id:'cus_test',accounts:[
+  {nsave_account_reference:'nsave_acct_test'}
+ ]}}};
+ assert.equal(verifyNsaveCustomerAccountBinding(profile,{
+  customerId:'cus_test',accountReference:'nsave_acct_test',
+  statementAccountReference:'nsave_acct_test'
+ }).accountReference,'nsave_acct_test');
+});
+test('rejects a profile with a different nSave customer namespace identity',()=>{
+ const profile={data:{customer:{id:'nsave_cus_other',accounts:[
+  {account_reference:'nsave_acct_test'}
+ ]}}};
+ assert.throws(()=>verifyNsaveCustomerAccountBinding(profile,{
+  customerId:'cus_test',accountReference:'nsave_acct_test',
+  statementAccountReference:'nsave_acct_test'
+ }),/identity differs/);
+});
