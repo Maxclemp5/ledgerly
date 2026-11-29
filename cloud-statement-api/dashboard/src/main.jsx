@@ -185,7 +185,7 @@ function useManagerApi(client,onUnauthorized){
     if(!response.ok){
       const data=await response.json().catch(()=>({}));
       const issue=new Error(data?.error?.message||'Request failed ('+response.status+')');
-      if(data?.error?.code==='NSAVE_CUSTOMER_REFERENCE_CONFLICT'&&data?.error?.diagnostics)
+      if(['NSAVE_CUSTOMER_REFERENCE_CONFLICT','NSAVE_STATEMENT_API_ERROR','NSAVE_API_ERROR','NSAVE_ACCOUNT_REFERENCE_MISMATCH'].includes(data?.error?.code)&&data?.error?.diagnostics)
         issue.diagnostics=data.error.diagnostics;
       throw issue;
     }
