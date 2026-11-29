@@ -1,5 +1,12 @@
 // Pure helpers to normalize documented and nested nSave customer response shapes.
 // Do not invent missing addresses or linked bank accounts.
+export function nsaveAccountReference(account){
+ const candidates=[account?.account_reference,account?.accountReference,account?.nsave_account_reference];
+ const reference=candidates.find(x=>typeof x==='string'&&x.trim());
+ if(!reference)return '';
+ const value=reference.trim();
+ return value.length<=160&&/^nsave_[A-Za-z0-9_-]+$/.test(value)?value:'';
+}
 export function nsaveObject(x){return x&&typeof x==='object'&&!Array.isArray(x)?x:{}}
 const firstObject=(...items)=>items.find(x=>x&&typeof x==='object'&&!Array.isArray(x))||{};
 export function nsaveCustomer(raw,summary={}){
