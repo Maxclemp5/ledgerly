@@ -48,12 +48,14 @@ export function verifyNsaveCustomerAccountBinding(profilePayload,{customerId,acc
     }
   }
   collect(profilePayload);
+  const selectedCustomerReference=canonicalNsaveCustomerReference(customerId);
   const customerIds=new Set(objects.flatMap(x=>[x.id,x.customer_id,x.customerId]
-    .filter(v=>typeof v==='string'&&/^cus_[A-Za-z0-9_-]+$/.test(v))));
-  if(customerIds.size>0&&(customerIds.size!==1||!customerIds.has(customerId)))
+    .filter(v=>typeof v==='string').map(canonicalNsaveCustomerReference).filter(Boolean)));
+  if(customerIds.size>0&&(customerIds.size!==1||!customerIds.has(selectedCustomerReference)))
     throw new Error('nSave customer detail identity differs from the selected customer');
-  const entries=objects.filter(x=>typeof (x.account_reference??x.accountReference)==='string');
-  const matched=entries.filter(x=>(x.account_reference??x.accountReference)===accountReference);
+  const profileAccountReference=x=>x.account_reference??x.accountReference??x.nsave_account_reference;
+  const entries=objects.filter(x=>typeof profileAccountReference(x)==='string');
+  const matched=entries.filter(x=>profileAccountReference(x)===accountReference);
   if(matched.length!==1)
     throw new Error('Selected account reference is not uniquely linked to the authenticated nSave customer profile');
   if(accountReference!==statementAccountReference)
